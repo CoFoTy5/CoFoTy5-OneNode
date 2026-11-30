@@ -1,66 +1,100 @@
-"""④ 목록으로 연속 생성: 항목 파일 읽기 (ComfyUI 없이도 테스트할 수 있게 표준 라이브러리만 사용)
-엑셀(.xlsx) · CSV · TSV · 메모장(.txt). 구글 스프레드시트는 .xlsx 또는 .csv로 내려받아 넣으면 됩니다.
-태그셋 체크리스트 규칙 + 메모장의 `이름 = 태그` 줄."""
+"""연속 생성 목록 파일 읽기 — CoFoTy5 OneNode · OneNode-LoraTester · riam_zen 공용 (세 곳 모두 같은 파일)
+ComfyUI 없이도 테스트할 수 있게 표준 라이브러리만 사용합니다.
+
+열 구성 (왼쪽부터 6칸):
+    설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3
+- 설명     : 목록에 보이는 이름 (알아보기용, 파일 이름에는 안 씀)
+- 출력이름 : 저장 파일 이름. 출력이름1 + 출력이름2 를 그대로 이어 붙임 (SS + a01 → SSa01)
+- 태그1~3  : 채워진 칸만 순서대로 쉼표로 이어 붙임 (태그1 = 기본, 2·3 = 추가)
+
+- 첫 줄이 제목 줄(설명 · 출력이름1 · 태그1 …)이면 건너뜁니다. 제목 줄이 없어도 위 순서로 읽습니다.
+- 엑셀은 시트 하나 = 묶음 하나(시트 이름), CSV · 메모장은 파일 이름이 묶음 이름.
+- 설명 칸이 #으로 시작하는 줄, 이름이 # 또는 _ 로 시작하는 시트는 읽지 않습니다 (메모용).
+- 태그 1~3이 모두 빈 줄은 건너뜁니다.
+- 메모장(.txt): 한 줄에 한 항목, 칸은 | 또는 탭으로 구분. [묶음이름] 줄로 묶기. |·탭이 없는 줄은 태그만 쓴 줄.
+"""
 import csv
 import io
 import os
 import re
 
 EXTS = (".xlsx", ".csv", ".tsv", ".txt")
+FORMAT_VERSION = 2  # 설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3
 
-CAT_KEYS = ("분류", "카테고리", "그룹", "category", "group")
-LABEL_KEYS = ("이름", "라벨", "제목", "label", "name", "title")
-TAG_KEYS = ("태그", "프롬프트", "tags", "tag", "prompt")
-
-
-def _norm(s):
-    return str(s).strip().lower() if s is not None else ""
-
-
-def _find_col(header, keys):
-    for i, h in enumerate(header):
-        if _norm(h) in keys:
-            return i
-    return None
+FIELDS = ("desc", "name1", "name2", "tag1", "tag2", "tag3")
+HEADER_NAMES = {
+    "desc": ("설명", "명칭", "메모", "desc", "description"),
+    "name1": ("출력이름1", "출력이름", "출력1", "파일이름1", "파일이름", "name1", "name", "output1"),
+    "name2": ("출력이름2", "출력2", "파일이름2", "name2", "output2"),
+    "tag1": ("태그1", "태그", "tag1", "tag", "tags"),
+    "tag2": ("태그2", "tag2"),
+    "tag3": ("태그3", "tag3"),
+}
+_HEAD = {k: {re.sub(r"[\s_\-]+", "", n).lower() for n in v} for k, v in HEADER_NAMES.items()}
 
 
-def _rows_from_table(table, default_category):
-    """table: list of row lists. Returns list of {category,label,tags}."""
+def _hnorm(s):
+    return re.sub(r"[\s_\-]+", "", str(s or "")).lower()
+
+
+def _header_map(row):
+    """제목 줄이면 {필드: 열 번호}, 아니면 None. 제목 칸이 2개 이상 맞아야 제목 줄로 봄."""
+    found = {}
+    for i, cell in enumerate(row):
+        c = _hnorm(cell)
+        for f in FIELDS:
+            if f not in found and c in _HEAD[f]:
+                found[f] = i
+                break
+    if len(found) < 2:
+        return None
+    return {f: found.get(f) for f in FIELDS}  # 제목 줄에 없는 칸은 비어 있는 것으로
+
+
+def _clean_tag(s):
+    return str(s or "").strip().strip(",").strip()
+
+
+def join_tags(*parts):
+    return ", ".join(p for p in (_clean_tag(x) for x in parts) if p)
+
+
+def safe_label(s):
+    s = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(s or "")).strip(" ._")
+    return s[:60]
+
+
+def make_row(category, desc, name1, name2, tag1, tag2, tag3):
+    desc, name1, name2 = (str(x or "").strip() for x in (desc, name1, name2))
+    t1, t2, t3 = _clean_tag(tag1), _clean_tag(tag2), _clean_tag(tag3)
+    tags = join_tags(t1, t2, t3)
+    if not tags:
+        return None
+    name = safe_label(name1 + name2) or safe_label(desc) or safe_label(tags.split(",")[0])[:30] or "item"
+    label = desc or (name1 + name2) or tags.split(",")[0].strip()[:30]
+    return {"category": category or "기본", "label": label, "desc": desc, "name": name,
+            "name1": name1, "name2": name2, "tags": tags, "tag1": t1, "tag2": t2, "tag3": t3}
+
+
+def _rows_from_table(table, category):
+    """table: list of row lists → list of row dicts."""
     table = [[("" if c is None else str(c)).strip() for c in r] for r in table]
     table = [r for r in table if any(r)]
     if not table:
         return []
-    header = table[0]
-    ci, li, ti = _find_col(header, CAT_KEYS), _find_col(header, LABEL_KEYS), _find_col(header, TAG_KEYS)
-    join_rest = False
-    if ti is not None:
-        body = table[1:]
-    else:
-        # no header row: first cell = label, everything after it = tags
-        # (unquoted commas inside tags would otherwise split into extra columns)
-        body = table
-        if max(len(r) for r in table) >= 2:
-            ci, li, ti, join_rest = None, 0, 1, True
-        else:
-            ci, li, ti = None, None, 0
+    cols = _header_map(table[0])
+    body = table[1:] if cols else table
+    cols = cols or {f: i for i, f in enumerate(FIELDS)}
     out = []
-    current_cat = default_category
     for r in body:
-        get = lambda i: r[i] if i is not None and i < len(r) else ""
-        tags, label, cat = get(ti), get(li), get(ci)
-        if join_rest:
-            tags = ", ".join(c for c in r[1:] if c)
-        if label.startswith("#") or (not label and tags.startswith("#")):
+        if _header_map(r):
+            continue  # 중간에 다시 나온 제목 줄
+        get = lambda f: r[cols[f]] if cols[f] is not None and cols[f] < len(r) else ""
+        if get("desc").startswith("#"):
             continue
-        if cat.startswith("#"):
-            continue  # 분류 칸이 #으로 시작해도 메모 줄
-        if cat:
-            current_cat = cat  # merged/blank category cells inherit the one above
-        if not tags:
-            continue
-        if not label:
-            label = tags.split(",")[0].strip()[:30]
-        out.append({"category": current_cat or "기본", "label": label, "tags": tags})
+        row = make_row(category, *(get(f) for f in FIELDS))
+        if row:
+            out.append(row)
     return out
 
 
@@ -137,23 +171,30 @@ def _xlsx_sheets(path):
             yield sh.get("name", "Sheet"), table
 
 
-def _memo_table(text):
-    """메모장: 한 줄에 하나. `이름 = 태그` 또는 태그만. `[분류]` 줄로 묶기, `#` 줄은 메모."""
-    out, cat = [], ""
+def _memo_rows(text, stem):
+    """메모장: 한 줄에 한 항목. 칸 구분은 | 또는 탭. [묶음] 줄, # · // 줄은 메모."""
+    out, cat, table = [], stem, []
+
+    def flush():
+        if table:
+            out.extend(_rows_from_table(table, cat))
+            table.clear()
+
     for line in text.splitlines():
         s = line.strip()
         if not s or s.startswith(("#", "//")):
             continue
         m = re.fullmatch(r"\[(.+)\]", s)
         if m:
+            flush()
             cat = m.group(1).strip()
             continue
-        if "=" in s:
-            a, b = s.split("=", 1)
-            out.append([cat, a.strip(), b.strip()])
+        if "|" in s or "\t" in s:
+            table.append([c.strip() for c in re.split(r"\||\t", s)])
         else:
-            out.append([cat, "", s])
-    return [["분류", "이름", "태그"]] + out
+            table.append(["", "", "", s])  # 태그만 쓴 줄
+    flush()
+    return out
 
 
 def read_items(path):
@@ -169,20 +210,15 @@ def read_items(path):
         return rows
     with open(path, "rb") as f:
         text = _decode(f.read())
-    if ext == ".txt" and "\t" not in text:
-        rows = _rows_from_table(_memo_table(text), stem)
-        return [dict(r, category=r["category"] if r["category"] != "기본" else stem) for r in rows]
+    if ext == ".txt":
+        return _memo_rows(text, stem)
     try:
-        delim = csv.Sniffer().sniff(text[:4096], delimiters=",\t;").delimiter
+        delim = csv.Sniffer().sniff(text[:4096], delimiters=",\t;|").delimiter
     except csv.Error:
-        delim = "\t" if ext in (".tsv", ".txt") else ","
+        delim = "\t" if ext == ".tsv" else ","
     return _rows_from_table(list(csv.reader(io.StringIO(text), delimiter=delim)), stem)
 
 
 def row_key(row):
-    return f"{row['category']}::{row['label']}"
-
-
-def safe_label(s):
-    s = re.sub(r'[\\/:*?"<>|\r\n\t]+', "_", str(s)).strip(" ._")
-    return s[:40] or "item"
+    """체크 상태 기억용 키 (묶음 + 출력이름 + 설명)"""
+    return f"{row['category']}::{row['name']}::{row['desc']}"

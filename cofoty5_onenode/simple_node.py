@@ -245,7 +245,9 @@ def parse_auto(raw):
     if not isinstance(d, dict):
         return {}
     mode = d.get("mode") if d.get("mode") in ("save", "upscale", "watch") else "save"
-    return {"tags": str(d.get("tags") or "").strip(), "label": str(d.get("label") or "").strip(), "mode": mode,
+    label = str(d.get("label") or "").strip()  # 설명 (화면 표시용)
+    return {"tags": str(d.get("tags") or "").strip(), "label": label, "name": str(d.get("name") or label).strip(),  # name = 출력이름1+2 (파일 이름)
+            "mode": mode,
             "i": int(d.get("i") or 0), "n": int(d.get("n") or 0), "key": str(d.get("key") or "")[:300]}
 
 
@@ -546,7 +548,7 @@ class CoFoTy5OneNode:
                 "ckpt": ("STRING", {"default": _pick(cks, "illustrious", "noob", "xl")}),
                 "clip_skip": ("INT", {"default": 2, "min": 1, "max": 12}),
                 "toggles": ("STRING", {"default": "[]"}),  # 구도 버튼으로 켠 태그 (본 프롬프트 뒤, 배경 앞)
-                "auto": ("STRING", {"default": ""}),  # ④ 목록으로 연속 생성: 지금 항목 {"tags","label","mode","i","n"}
+                "auto": ("STRING", {"default": ""}),  # ④ 목록으로 연속 생성: 지금 항목 {"tags","label","name","mode","i","n"}
                 "lora_prompt": ("STRING", {"multiline": True, "default": ""}),  # 로라 프롬프트(작가 태그 등): 품질 바로 뒤에 들어감 · LoRA 세트와 같이 저장
                 "lora_prompt_on": ("BOOLEAN", {"default": True}),  # 작가 태그 칸 앞 체크: 끄면 글자는 남기고 생성에만 안 씀
             },
@@ -682,16 +684,16 @@ class CoFoTy5OneNode:
             extra_txt += f", Detailer: {'+'.join(fixed)}"
         if from_file:
             extra_txt += f", Source: {from_file}"
-        if last.get("label"):
-            extra_txt += f", Item: {last['label']}"
+        if last.get("label") or last.get("name"):
+            extra_txt += f", Item: {last.get('label') or last.get('name')}" + (f" ({last['name']})" if last.get("name") and last.get("name") != last.get("label") else "")
 
         h, w = img.shape[1], img.shape[2]
         meta = _params_text(last["positive_clean"], last["negative"], steps, cfg, sampler, scheduler, s, w, h, base[3],
                             all_loras, extra_txt, cs)
         folder, rel = save_dir(o["save_folder"], o["date_folder"])
         stem, numbered = file_stem(o["save_name"], s)
-        if last.get("label"):  # 목록 항목 이름을 파일 이름 앞에
-            stem = safe_name(last["label"])[:40] + ("_" + stem if stem else "")
+        if last.get("name"):  # 목록 항목의 출력이름(출력이름1+2)을 파일 이름 앞에
+            stem = safe_name(last["name"])[:60] + ("_" + stem if stem else "")
         fname = _save_png(img[0], folder, stem, meta, o["prompt"], o["extra_pnginfo"], numbered=numbered)
         what = ("업스케일" if action == "upscale" else "원본") + (" + " + "·".join(fixed) + " 보정" if fixed else "")
         msg = f"저장됨 ({what}): output/{rel + '/' if rel else ''}{fname}  {w}×{h}"
@@ -721,7 +723,8 @@ class CoFoTy5OneNode:
         _CACHE[key] = {"images": images, "seed": seed, "positive": positive, "positive_clean": pos_clean,
                        "negative": negative, "loras": loras, "lora_json": lora_json, "extra": extra,
                        "toggles": toggles, "model_type": model_type, "lora_prompt": lora_prompt,
-                       "auto_tags": (item or {}).get("tags", ""), "label": (item or {}).get("label", "")}
+                       "auto_tags": (item or {}).get("tags", ""), "label": (item or {}).get("label", ""),
+                       "name": (item or {}).get("name", "")}
         # 미리보기는 임시 폴더에 (지우셔도 됨)
         tmp = folder_paths.get_temp_directory()
         sub = "onenode"
@@ -920,15 +923,23 @@ ITEM_DIR = os.path.join(folder_paths.get_input_directory(), "onenode")
 
 
 def _item_dir():
-    """input/onenode 폴더. 처음 만들 때 예시 파일을 넣어 둠 (지워도 다시 생기지 않음)"""
-    if not os.path.isdir(ITEM_DIR):
-        os.makedirs(ITEM_DIR, exist_ok=True)
+    """input/onenode 폴더 (OneNode · 로라테스터 공용)"""
+    os.makedirs(ITEM_DIR, exist_ok=True)
+    # 새 목록 형식(설명 | 출력이름1 | 출력이름2 | 태그1~3) 예시는 한 번만 넣음 (지워도 다시 생기지 않음)
+    mark = os.path.join(ITEM_DIR, f".list_format_{itemlist.FORMAT_VERSION}")
+    if not os.path.exists(mark):
         ex = os.path.join(HERE, "examples")
         for n in (os.listdir(ex) if os.path.isdir(ex) else []):
-            try:
-                shutil.copy2(os.path.join(ex, n), os.path.join(ITEM_DIR, n))
-            except OSError:
-                pass
+            dst = os.path.join(ITEM_DIR, n)
+            if not os.path.exists(dst):
+                try:
+                    shutil.copy2(os.path.join(ex, n), dst)
+                except OSError:
+                    pass
+        try:
+            open(mark, "w").close()
+        except OSError:
+            pass
     return ITEM_DIR
 
 

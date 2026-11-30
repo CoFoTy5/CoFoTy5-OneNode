@@ -876,7 +876,7 @@ app.registerExtension({
       };
       const dirB = btn("📂", openItemDir, {}, "항목 폴더 열기 (ComfyUI/input/onenode) — 여기에 파일을 넣으세요");
       const search = h("input", { ...INPUT, flex: "1", fontSize: "11px" }); noKeys(search);
-      search.placeholder = "찾기 (이름 · 태그)";
+      search.placeholder = "찾기 (설명 · 출력이름 · 태그)";
       search.oninput = () => { IT.q = search.value.trim().toLowerCase(); renderList(); };
       const selAll = btn("전체", () => { selItems(shown(), true); }, {}, "보이는 항목 모두 체크");
       const selNone = btn("해제", () => { selItems(shown(), false); }, {}, "보이는 항목 모두 체크 해제");
@@ -910,7 +910,7 @@ app.registerExtension({
         rows.forEach((r) => (on ? S.add(r.key) : S.delete(r.key)));
         P.auto_sel = [...S]; renderList();
       };
-      const shown = () => IT.rows.filter((r) => !IT.q || (r.label + " " + r.tags + " " + r.category).toLowerCase().includes(IT.q));
+      const shown = () => IT.rows.filter((r) => !IT.q || (r.label + " " + (r.name || "") + " " + r.tags + " " + r.category).toLowerCase().includes(IT.q));
       const selected = () => { const S = selSet(); return IT.rows.filter((r) => S.has(r.key)); };
       async function loadFiles() {
         try {
@@ -942,7 +942,7 @@ app.registerExtension({
         const S = selSet(), rows = shown();
         if (IT.err || !IT.rows.length) {
           const m = h("div", { color: IT.err ? C.warn : C.dim, fontSize: "11px", padding: "6px 4px", lineHeight: "1.5" });
-          m.textContent = IT.err || (P.auto_file ? "읽을 항목이 없습니다. 첫 줄 제목(이름 | 태그)과 태그 칸을 확인하세요." : "📂를 눌러 열리는 폴더에 엑셀 · CSV · 메모장 파일을 넣고 ↻를 누르세요.");
+          m.textContent = IT.err || (P.auto_file ? "읽을 항목이 없습니다. 칸 순서(설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3)와 태그 칸을 확인하세요." : "📂를 눌러 열리는 폴더에 엑셀 · CSV · 메모장 파일을 넣고 ↻를 누르세요.");
           itemBox.append(m);
         }
         const cats = [];
@@ -959,15 +959,17 @@ app.registerExtension({
             const ln = h("label", { display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", padding: "1px 0 1px 14px", cursor: "pointer", minWidth: "0" });
             const b = box(S.has(r.key));
             b.onchange = () => selItems([r], b.checked);
-            ln.title = r.tags;
-            ln.append(b, h("span", { whiteSpace: "nowrap", flexShrink: "0" }, r.label),
+            ln.title = `저장 이름: ${r.name || r.label}\n태그: ${r.tags}`;
+            const outName = r.name && r.name !== r.label
+              ? [h("span", { whiteSpace: "nowrap", flexShrink: "0", fontSize: "10px", padding: "0 4px", borderRadius: "3px", background: "#2f4f4f", color: "#bfe" }, r.name)] : [];
+            ln.append(b, h("span", { whiteSpace: "nowrap", flexShrink: "0" }, r.label), ...outName,
               h("span", { color: C.dim, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: "0" }, r.tags));
             itemBox.append(ln);
           });
         });
         paintAuto();
       }
-      const autoItem = (a) => { const it = a.items[a.i]; return JSON.stringify({ tags: it.tags, label: it.label, mode: a.mode, i: a.i, n: a.n, key: it.key }); };
+      const autoItem = (a) => { const it = a.items[a.i]; return JSON.stringify({ tags: it.tags, label: it.label, name: it.name || it.label, mode: a.mode, i: a.i, n: a.n, key: it.key }); };
       async function queueMe() {
         try { await app.queuePrompt(0, 1, { queueNodeIds: [node.id] }); }
         catch { await app.queuePrompt(0, 1); }
@@ -983,7 +985,7 @@ app.registerExtension({
         // 결과 창용 기록: 항목마다 저장된 그림 · 프롬프트 (재생성 체크를 모두 풀면 이 선택으로 되돌림)
         st.lresPaint?.close?.();
         st.lres = { at: new Date().toLocaleString(), mode, b, base: [...P.auto_sel], file: P.auto_file || "",
-          items: items.map((it, k) => ({ i: k, key: it.key, label: it.label, tags: it.tags, files: [], prompt: "", neg: "", loras: [], st: "wait" })) };
+          items: items.map((it, k) => ({ i: k, key: it.key, label: it.label, name: it.name || it.label, tags: it.tags, files: [], prompt: "", neg: "", loras: [], st: "wait" })) };
         memSoon();
         paintAuto();
         for (let i = 0; i < n; i++) {
@@ -1284,9 +1286,9 @@ app.registerExtension({
 모델 · 크기 · LoRA · 프롬프트 · 구도 버튼은 지금 설정 그대로 쓰고, 항목 태그만 바뀝니다.</p>
 <h4>순서</h4>
 <ol>
-<li><b>📂</b>을 눌러 항목 폴더(<code>ComfyUI/input/onenode</code>)를 엽니다. 처음엔 <code>항목_예시.xlsx</code>, <code>항목_예시.txt</code>가 들어 있습니다.</li>
+<li><b>📂</b>을 눌러 항목 폴더(<code>ComfyUI/input/onenode</code>)를 엽니다. 처음엔 <code>목록_예시.xlsx</code>, <code>목록_예시.txt</code>가 들어 있습니다.</li>
 <li>내 항목 파일을 그 폴더에 넣고 <b>↻</b>를 누른 뒤, 위 목록에서 파일을 고릅니다.</li>
-<li>만들 항목을 체크합니다. 분류 제목을 체크하면 그 분류 전체, <b>전체 / 해제</b>는 지금 보이는 항목 모두.</li>
+<li>만들 항목을 체크합니다. 묶음(시트) 제목을 체크하면 그 묶음 전체, <b>전체 / 해제</b>는 지금 보이는 항목 모두.</li>
 <li><b>진행 방식</b>을 고르고 <b>▶ 시작</b>.</li>
 </ol>
 <h4>진행 방식</h4>
@@ -1302,47 +1304,47 @@ app.registerExtension({
 <ul>
 <li>한 항목에서 만드는 장수는 <b>② 배치</b> 숫자입니다. (예: 항목 10개 × 배치 2장 = 20장)</li>
 <li>항목 태그는 <b>본 프롬프트 → 구도 버튼 → 항목 태그 → 배경 · 기타</b> 순서로 붙습니다. 본 프롬프트 글자는 바뀌지 않습니다.</li>
-<li>저장 파일 이름 앞에 항목 이름이 붙습니다. 예: <code>웃음_20261111_0001.png</code></li>
+<li>저장 파일 이름 앞에 항목의 <b>출력이름</b>(출력이름1+2)이 붙습니다. 예: <code>SSa01_20261111_0001.png</code></li>
 <li>⚡ 방식은 항목마다 ComfyUI 대기열에 한 번씩 들어갑니다. 자리를 비워도 끝까지 돕니다. 중간에 멈추려면 ④의 <b>■ 그만</b> (남은 대기열을 지움). 보면서 진행도 ④의 <b>■ 그만</b>으로 언제든 끝낼 수 있습니다.</li>
 <li>시드를 <b>고정</b>으로 두면 모든 항목이 같은 시드로 만들어져 표정 · 포즈만 비교하기 좋습니다. <b>랜덤</b>이면 항목마다 다른 그림.</li>
-<li>파일 내용을 고쳤다면 <b>↻</b>를 눌러야 반영됩니다. 체크는 이름이 같으면 유지됩니다.</li>
+<li>파일 내용을 고쳤다면 <b>↻</b>를 눌러야 반영됩니다. 체크는 묶음 · 출력이름 · 설명이 같으면 유지됩니다.</li>
 <li><b>결과 창 (⚡ 방식)</b> — 다 만들면 <b>목록 생성 결과</b> 창이 열립니다 (나중에 <b>[결과]</b> 버튼으로 다시 열기). 그림을 누르거나 <b>[재생성]</b>을 누르면 <b>재생성 대기</b>가 되고 ④ 목록에 그 항목만 체크됩니다. 창을 닫고 <b>▶ 목록 생성 시작</b>을 누르면 체크한 항목만 다시 만듭니다. 재생성 체크를 모두 풀면 목록 체크는 처음 선택으로 돌아갑니다.<br>
  <b>[프롬프트]</b>는 그 그림을 만든 프롬프트 · LoRA · 시드, <b>[삭제]</b>는 저장된 그림을 <code>output/_onenode_trash</code>로 옮기고(흐리게 표시) 한 번 더 누르면 원래 자리로 복원합니다. 오류로 못 만든 항목은 자동으로 재생성 대기가 됩니다.</li>
 </ul>`,
           sheet: `
 <p>파일은 <code>ComfyUI/input/onenode</code> 폴더에 넣습니다. 읽는 형식: <b>엑셀(.xlsx) · CSV · TSV · 메모장(.txt)</b></p>
 <h4>엑셀 (추천)</h4>
+<p>왼쪽부터 6칸: <b>설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3</b> (리암젠 태그셋 체크리스트와 같은 파일)</p>
 <ul>
-<li>첫 줄은 제목 줄: <b>이름 | 태그</b> (분류까지 쓰려면 <b>분류 | 이름 | 태그</b>)</li>
-<li><b>시트 하나 = 분류 하나</b> — 분류 열이 없으면 시트 이름이 분류가 됩니다. (표정 시트, 포즈 시트 …)</li>
-<li>분류 칸이 비어 있으면 위 줄의 분류를 이어받습니다 (셀 병합해도 됨).</li>
-<li>이름이 <code>#</code>으로 시작하는 줄 · 시트는 읽지 않습니다 (메모 · 설명용).</li>
-<li>태그 칸이 빈 줄은 건너뜁니다. 이름 칸이 비면 태그 앞부분이 이름이 됩니다.</li>
+<li><b>설명</b> — 목록에 보이는 이름. 알아보기용이라 파일 이름에는 안 들어갑니다.</li>
+<li><b>출력이름1 + 출력이름2</b> — 그대로 이어 붙여 저장 파일 이름 앞에 붙습니다. <code>SS</code> + <code>a01</code> → <code>SSa01_…png</code> (캐릭터 + 상황 식으로)</li>
+<li><b>태그1 · 2 · 3</b> — 채워진 칸만 순서대로 붙습니다. 태그1이 기본, 2 · 3은 같은 상황에서 감정 · 배경 등을 바꿔 끼우는 추가 태그.</li>
+<li>첫 줄 제목 줄은 생성되지 않습니다. 제목 줄이 없어도 위 순서로 읽습니다.</li>
+<li><b>시트 하나 = 묶음 하나</b> (시트 이름이 묶음 이름). 이름이 <code>#</code> · <code>_</code>로 시작하는 시트는 읽지 않습니다.</li>
+<li>설명이 <code>#</code>으로 시작하는 줄은 메모, 태그1~3이 모두 빈 줄은 건너뜁니다. 출력이름이 비면 설명이 파일 이름을 대신합니다.</li>
+<li>출력이름에 <code>001</code>처럼 0으로 시작하는 숫자만 쓰면 엑셀이 <code>1</code>로 바꿉니다 → <code>a001</code>처럼 글자를 섞거나 셀을 텍스트 서식으로.</li>
 <li>태그 칸에 <code>&lt;lora:이름:0.8&gt;</code>을 쓰면 그 항목에만 LoRA가 붙습니다.</li>
 </ul>
 <table style="border-collapse:collapse;font-size:12px;margin:4px 0 8px">
-<tr><th style="border:1px solid #555;padding:3px 10px;background:#2f6f6f">이름</th><th style="border:1px solid #555;padding:3px 10px;background:#2f6f6f">태그</th></tr>
-<tr><td style="border:1px solid #555;padding:3px 10px">웃음</td><td style="border:1px solid #555;padding:3px 10px">smile, open mouth</td></tr>
-<tr><td style="border:1px solid #555;padding:3px 10px">화남</td><td style="border:1px solid #555;padding:3px 10px">angry, frown</td></tr>
-<tr><td style="border:1px solid #555;padding:3px 10px">#메모</td><td style="border:1px solid #555;padding:3px 10px">이 줄은 무시</td></tr>
+<tr><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">설명</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">출력이름1</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">출력이름2</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그1</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그2</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그3</th></tr>
+<tr><td style="border:1px solid #555;padding:3px 8px">미소 · 달리기</td><td style="border:1px solid #555;padding:3px 8px">SS</td><td style="border:1px solid #555;padding:3px 8px">a01</td><td style="border:1px solid #555;padding:3px 8px">1girl, smile</td><td style="border:1px solid #555;padding:3px 8px">^-^</td><td style="border:1px solid #555;padding:3px 8px">running</td></tr>
+<tr><td style="border:1px solid #555;padding:3px 8px">미소 · 교실</td><td style="border:1px solid #555;padding:3px 8px">SS</td><td style="border:1px solid #555;padding:3px 8px">a02</td><td style="border:1px solid #555;padding:3px 8px">1girl, smile</td><td style="border:1px solid #555;padding:3px 8px">light smile</td><td style="border:1px solid #555;padding:3px 8px">classroom</td></tr>
+<tr><td style="border:1px solid #555;padding:3px 8px">#메모</td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px">이 줄은 무시</td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px"></td></tr>
 </table>
 <h4>구글 스프레드시트</h4>
 <p>시트에서 <b>파일 → 다운로드 → Microsoft Excel(.xlsx)</b> (또는 CSV)로 받아 폴더에 넣으면 됩니다.
 구글 드라이브의 <code>.gsheet</code> 파일은 바로가기라서 읽을 수 없습니다.</p>
 <h4>CSV</h4>
-<p>엑셀과 같은 열 구성. 엑셀에서 "CSV"로 저장한 한글 파일(CP949)도, UTF-8도 읽습니다. 파일 하나가 분류 하나(파일 이름이 분류)입니다.</p>
+<p>엑셀과 같은 열 구성. 엑셀에서 "CSV"로 저장한 한글 파일(CP949)도, UTF-8도 읽습니다. 파일 하나가 묶음 하나(파일 이름이 묶음 이름)입니다.</p>
 <h4>메모장 (.txt)</h4>
-<pre style="background:#151518;border:1px solid #444;border-radius:4px;padding:8px 10px;font-size:12px;line-height:1.5"># 메모 줄은 # 으로 시작
-[표정]
-웃음 = smile, open mouth
-화남 = angry, frown
-blush, embarrassed
-
-[의상]
-교복 = school uniform</pre>
+<pre style="background:#151518;border:1px solid #444;border-radius:4px;padding:8px 10px;font-size:12px;line-height:1.5"># 메모 줄은 # 으로 시작 · 칸은 | 로 구분 (엑셀과 같은 순서)
+[세리]
+미소 · 달리기 | SS | a01 | 1girl, smile | ^-^ | running
+화남 | SS | a03 | 1girl, angry | frown
+blush, embarrassed</pre>
 <ul>
-<li>한 줄에 하나: <b>이름 = 태그</b> (이름 없이 태그만 써도 됩니다)</li>
-<li><b>[분류]</b> 줄 아래가 그 분류로 묶입니다. 없으면 파일 이름이 분류입니다.</li>
+<li>한 줄에 한 항목: <b>설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3</b> (뒤쪽 빈 칸은 생략 가능, | 없는 줄은 태그만 쓴 줄)</li>
+<li><b>[묶음]</b> 줄 아래가 그 묶음으로 묶입니다. 없으면 파일 이름이 묶음 이름입니다.</li>
 </ul>`,
         };
         const paint = () => {
