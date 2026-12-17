@@ -318,6 +318,100 @@ def apply_loras(model, clip, loras):
     return model, clip, used, missing
 
 
+
+# ---------------------------------------------------------------- Anima 터보 / 일반 + 터보로라
+# 이름 · 메타데이터 · Civitai 정보 파일로 짐작 (riam_zen Anima 모델 노드와 같은 규칙)
+_TURBO_RX = re.compile(r"turbo|lightning|(?<![a-z])lcm(?![a-z])|(?<![a-z])dmd|distill|accel|hyper[-_ ]?(?:sd|step|lora|\d)|(?<![a-z\d])\d{1,2}[-_ ]?steps?(?![a-z])")
+# Anima가 아닌 모델·로라 (영상 · 다른 이미지 모델) → 터보로라 목록에서는 뺌 (모델 목록에는 '기타'로 남김)
+_FOREIGN_RX = re.compile(r"(?<![a-z])wan(?![a-z])|wan2|i2v|t2v|high[-_ ]?noise|low[-_ ]?noise|hunyuan|(?<![a-z])ltx|flux|sdxl|sd1\.?5|sd3"
+                         r"|qwen[-_ ]?image|z[-_ ]?image|hidream|lumina|chroma|kontext|illustrious|noob|pony")
+_CLS = {}
+
+
+def _meta_titles(path):
+    out = []
+    try:
+        from .lora_info import read_safetensors_meta, INFO_EXTS, _stem
+        if path.lower().endswith(".safetensors"):
+            m = read_safetensors_meta(path) or {}
+            for k in ("ss_output_name", "modelspec.title", "modelspec.architecture", "name", "title"):
+                if isinstance(m.get(k), str):
+                    out.append(m[k][:200])
+        stem = _stem(path)
+        for ext in INFO_EXTS:
+            f = stem + ext
+            if os.path.isfile(f) and os.path.getsize(f) < 4 * 1024 * 1024:
+                try:
+                    with open(f, encoding="utf-8", errors="replace") as fh:
+                        d = json.load(fh)
+                except Exception:
+                    continue
+                if not isinstance(d, dict):
+                    continue
+                mod = d.get("model") if isinstance(d.get("model"), dict) else {}
+                for v in (d.get("name"), mod.get("name"), d.get("model_name")):
+                    if isinstance(v, str):
+                        out.append(v[:200])
+                for t in (d.get("tags") or mod.get("tags") or [])[:30]:
+                    if isinstance(t, str):
+                        out.append(t)
+                break
+    except Exception:
+        pass
+    return out
+
+
+def _classify(kind, name):
+    """(터보인지, Anima가 아닌지)"""
+    path = _full(kind, name)
+    try:
+        key = (kind, name, path, os.path.getmtime(path) if path else 0)
+    except OSError:
+        key = (kind, name, path, 0)
+    if key not in _CLS:
+        low = " ".join([name] + (_meta_titles(path) if path else [])).lower().replace("\\", "/")
+        if len(_CLS) > 4000:
+            _CLS.clear()
+        _CLS[key] = (bool(_TURBO_RX.search(low)), bool(_FOREIGN_RX.search(name.lower())))
+    return _CLS[key]
+
+
+def anima_kinds():
+    """diffusion_models → 터보 / 일반 / 기타(Anima가 아닌 것)"""
+    out = {"turbo": [], "normal": [], "other": []}
+    for n in _list("diffusion_models", "unet"):
+        t, f = _classify("diffusion_models", n)
+        out["other" if f else "turbo" if t else "normal"].append(n)
+    return out
+
+
+def turbo_loras():
+    """터보로라로 보이는 것 (이름에 anima가 들어간 것을 앞에) + 전체 목록"""
+    allx = _list("loras")
+    tl = [n for n in allx if _classify("loras", n) == (True, False)]
+    return {"turbo": sorted(tl, key=lambda n: ("anima" not in n.lower(), n.lower())), "all": allx}
+
+
+def apply_turbo(model, name, strength):
+    """일반 Anima 모델에 터보로라 (모델에만 · 강도 0.1~1). → (모델, 쓴 파일 · 못 쓰면 "")"""
+    f = name if name and _full("loras", name) else (_find_lora(name) if name else None)
+    if not f or not _full("loras", f):
+        print(f"{LOG} ⚠ 터보로라를 찾지 못해 끄고 생성합니다: {name}")
+        return model, ""
+    try:
+        ts = min(1.0, max(0.1, float(strength)))
+    except (TypeError, ValueError):
+        ts = 1.0
+    k = _key(_full("loras", f))
+    if k not in _LORA:
+        if len(_LORA) > 16:
+            _LORA.clear()
+        _LORA[k] = comfy.utils.load_torch_file(k[0], safe_load=True)
+    m, _ = comfy.sd.load_lora_for_models(model, None, _LORA[k], ts, 0.0)
+    print(f"{LOG} 일반 모델 + 터보로라 {os.path.splitext(os.path.basename(f))[0]} (강도 {ts:g})")
+    return m, f
+
+
 # ---------------------------------------------------------------- 인코딩 · 디코딩
 def _encode(clip, text):
     tokens = clip.tokenize(text)
@@ -551,6 +645,10 @@ class CoFoTy5OneNode:
                 "auto": ("STRING", {"default": ""}),  # ④ 목록으로 연속 생성: 지금 항목 {"tags","label","name","mode","i","n"}
                 "lora_prompt": ("STRING", {"multiline": True, "default": ""}),  # 로라 프롬프트(작가 태그 등): 품질 바로 뒤에 들어감 · LoRA 세트와 같이 저장
                 "lora_prompt_on": ("BOOLEAN", {"default": True}),  # 작가 태그 칸 앞 체크: 끄면 글자는 남기고 생성에만 안 씀
+                "anima_kind": ("STRING", {"default": "turbo"}),  # Anima 탭: turbo(터보) / normal(일반)
+                "turbo_on": ("BOOLEAN", {"default": False}),  # 일반 탭: 터보로라 사용
+                "turbo_lora": ("STRING", {"default": ""}),
+                "turbo_str": ("FLOAT", {"default": 1.0, "min": 0.1, "max": 1.0, "step": 0.1, "round": 0.01}),
             },
             "hidden": {"unique_id": "UNIQUE_ID", "prompt": "PROMPT", "extra_pnginfo": "EXTRA_PNGINFO"},
         }
@@ -586,7 +684,8 @@ class CoFoTy5OneNode:
     def run(self, positive, negative, width, height, batch, loras, seed_value, random_seed, model, steps, cfg, sampler, scheduler,
             text_encoder, vae, quality_on, quality, up_scale, up_denoise, up_sampler, up_scheduler,
             face_fix, hand_fix, face_denoise, hand_denoise, save_folder, save_name, date_folder, extra, action, pick, src="",
-            model_type="anima", ckpt="", clip_skip=2, toggles="[]", auto="", lora_prompt="", lora_prompt_on=True, unique_id=None, prompt=None, extra_pnginfo=None):
+            model_type="anima", ckpt="", clip_skip=2, toggles="[]", auto="", lora_prompt="", lora_prompt_on=True, anima_kind="turbo", turbo_on=False, turbo_lora="", turbo_str=1.0,
+            unique_id=None, prompt=None, extra_pnginfo=None):
         SA, SC = _samplers(), _schedulers()
         if not lora_prompt_on:  # 칸 앞 체크를 끄면 작가 태그 칸은 없는 것처럼
             lora_prompt = ""
@@ -597,6 +696,10 @@ class CoFoTy5OneNode:
         model_type = "ckpt" if model_type == "ckpt" else "anima"
         cs = int(clip_skip or 1) if model_type == "ckpt" else 1
         base = load_base(model_type, model, text_encoder, vae, ckpt, cs)
+        if model_type == "anima" and anima_kind == "normal" and turbo_on is True and str(turbo_lora or "").strip():
+            tm, used_t = apply_turbo(base[0], str(turbo_lora).strip(), turbo_str)
+            if used_t:
+                base = (tm,) + tuple(base[1:])
         guide = 1024 if model_type == "ckpt" else 768
 
         item = parse_auto(auto)
@@ -780,7 +883,15 @@ async def _info(request):
 def _models():
     cks = _list("checkpoints")
     return {"diffusion": _list("diffusion_models", "unet"), "te": _list("text_encoders", "clip"), "vae": _list("vae"),
-            "ckpt": cks, "ckpt_family": {n: ckpt_family(n) for n in cks}}
+            "ckpt": cks, "ckpt_family": {n: ckpt_family(n) for n in cks}, "anima_kind": anima_kinds()}
+
+
+@routes.get("/cofoty5_onenode/turbo_loras")
+async def _turbo_loras_route(request):
+    try:
+        return web.json_response(await _bg(turbo_loras))
+    except Exception as e:
+        return web.json_response({"error": str(e)}, status=400)
 
 
 @routes.get("/cofoty5_onenode/models")

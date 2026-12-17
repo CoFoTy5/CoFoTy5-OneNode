@@ -50,7 +50,8 @@ const prevURL = (name) => url("/cofoty5_onenode/lora_preview?name=" + encodeURIC
 const HIDE = ["positive", "negative", "width", "height", "batch", "loras", "seed_value", "random_seed", "model", "steps", "cfg", "sampler",
   "scheduler", "text_encoder", "vae", "quality_on", "quality", "up_scale", "up_denoise", "up_sampler", "up_scheduler",
   "face_fix", "hand_fix", "face_denoise", "hand_denoise", "save_folder", "save_name", "date_folder", "extra", "action", "pick", "src",
-  "model_type", "ckpt", "clip_skip", "toggles", "auto", "lora_prompt", "lora_prompt_on"];
+  "model_type", "ckpt", "clip_skip", "toggles", "auto", "lora_prompt", "lora_prompt_on",
+  "anima_kind", "turbo_on", "turbo_lora", "turbo_str"];
 
 const NAME_RULES = ["날짜_번호", "날짜_시드", "번호만"];
 const SIZE3 = [1500, 1020], SIZE2 = [1110, 1160]; // 3단 · 2단 기본 노드 크기
@@ -89,6 +90,25 @@ async function loadModels(force) {
   return MODELS.loading;
 }
 // 모델 종류를 바꿀 때 같이 바뀌는 값 (종류마다 따로 기억 — 처음엔 아래 기본값)
+// Anima 터보 / 일반 탭: 탭을 바꾸면 모델 · 스텝 · CFG · 샘플러를 탭마다 따로 기억 (품질 태그 · 부정 · LoRA는 Anima끼리 같이 씀)
+const KIND_F = ["model", "steps", "cfg", "sampler", "scheduler", "up_sampler", "up_scheduler", "up_denoise"];
+const KIND_PRESET = {
+  turbo: { steps: 12, cfg: 1.5, sampler: "er_sde", scheduler: "beta57", up_sampler: "er_sde", up_scheduler: "simple", up_denoise: 0.35 },
+  normal: { steps: 25, cfg: 4.5, sampler: "er_sde", scheduler: "simple", up_sampler: "er_sde", up_scheduler: "simple", up_denoise: 0.35 },
+};
+const TURBO_SC = { steps: 12, cfg: 1.5 }; // 일반 모델 + 터보로라를 처음 켤 때 스텝 · CFG
+const TURBO_RX = /turbo|lightning|(?<![a-z])lcm(?![a-z])|(?<![a-z])dmd|distill|accel|hyper[-_ ]?(?:sd|step|lora|\d)|(?<![a-z\d])\d{1,2}[-_ ]?steps?(?![a-z])/;
+const TL = { data: null, loading: null, fills: new Set() }; // 터보로라 목록 (모든 노드가 같이 씀)
+function loadTL(force) {
+  if (TL.loading) return TL.loading;
+  if (TL.data && !force) return Promise.resolve(TL.data);
+  TL.loading = (async () => {
+    try { const d = await (await api.fetchApi("/cofoty5_onenode/turbo_loras")).json(); if (!d.error) TL.data = d; } catch {}
+    TL.loading = null; TL.fills.forEach((f) => { try { f(); } catch {} });
+    return TL.data;
+  })();
+  return TL.loading;
+}
 const TYPE_F = ["steps", "cfg", "sampler", "scheduler", "up_sampler", "up_scheduler", "up_denoise", "quality", "negative", "loras", "lora_prompt"];
 const PRESET = {
   anima: { steps: 12, cfg: 1.5, sampler: "er_sde", scheduler: "beta57", up_sampler: "er_sde", up_scheduler: "simple", up_denoise: 0.35, loras: "[]", lora_prompt: "",
@@ -465,6 +485,8 @@ app.registerExtension({
       const curType = () => (val("model_type") === "ckpt" ? "ckpt" : "anima");
       const ckFam = () => MODELS.data?.ckpt_family?.[val("ckpt")] || { arch: "", label: "" };
       const curFam = () => (curType() === "anima" ? "anima" : ckFam().arch === "SD1.5" ? "sd15" : "xl");
+      const curTab = () => (curType() === "ckpt" ? "ckpt" : val("anima_kind") === "normal" ? "normal" : "turbo");
+      const turboOn = () => curTab() === "normal" && val("turbo_on") === true;
       const s1 = section("①", "모델 설정", null, "model");
       // 지금 모델 종류 — 눈에 띄게
       const typeBadge = h("span", { padding: "1px 9px", borderRadius: "9px", fontSize: "11px", fontWeight: "800", letterSpacing: ".4px", marginLeft: "4px",
@@ -520,7 +542,7 @@ app.registerExtension({
       paintAccel(); loadAccel();
       syncers.push(() => {
         const t = curType(), f = ckFam();
-        if (t === "anima") { typeBadge.textContent = "ANIMA"; css(typeBadge, { background: C.accent, border: `1px solid ${C.accent2}` }); typeBadge.title = "Anima 모델 (diffusion_models + 텍스트 인코더 + VAE)"; }
+        if (t === "anima") { typeBadge.textContent = curTab() === "normal" ? (turboOn() ? "ANIMA 일반+터보" : "ANIMA 일반") : "ANIMA 터보"; css(typeBadge, { background: C.accent, border: `1px solid ${C.accent2}` }); typeBadge.title = "Anima 모델 (diffusion_models + 텍스트 인코더 + VAE)"; }
         else {
           const sd15 = f.arch === "SD1.5";
           typeBadge.textContent = sd15 ? "SD1.5 ⚠" : !f.label || f.label === "SDXL" ? "SDXL·IL" : f.label;
@@ -528,6 +550,13 @@ app.registerExtension({
           typeBadge.title = "체크포인트 (models/checkpoints)" + (f.arch ? ` · ${f.arch}` : "") + (sd15 ? "\nSD1.5 체크포인트는 크기 · 기본값이 맞지 않을 수 있습니다 (512~768 크기 권장)" : "");
         }
       });
+      const TABS = [["turbo", "터보", "Anima 터보 모델 (적은 스텝 · 낮은 CFG)"],
+        ["normal", "일반", "Anima 일반 모델 — 아래 '모델 · 인코더 · VAE'에서 터보로라를 켤 수 있습니다"],
+        ["ckpt", "체크포인트", "Illustrious · NoobAI 등 (models/checkpoints)"]];
+      const tabBtns = TABS.map(([k, t, tip]) => btn(t, () => { switchTab(k); sync(); }, { flex: "1", fontWeight: "700", padding: "2px 0", borderRadius: "6px" },
+        tip + "\n탭마다 모델 · 스텝 · CFG · 샘플러를 따로 기억합니다"));
+      syncers.push(() => { const c = curTab(); tabBtns.forEach((b, i) => css(b, TABS[i][0] === c ? ON : { background: C.bg, borderColor: C.line, color: C.dim })); });
+      s1.append(row(...tabBtns));
       s1.append(row(label("스텝", "몇 번에 걸쳐 그릴지 · Anima 터보 12 전후 · 체크포인트 25~30", "62px"), numBox("steps", 1, 1, 150, true, "56px"),
         label("CFG", "프롬프트를 얼마나 강하게 따를지 · Anima 터보 1~2 · 체크포인트 5~7"), numBox("cfg", 0.1, 0, 30, false, "56px")));
       s1.append(row(label("샘플러 · 스케줄러", "샘플러 = 그리는 방법, 스케줄러 = 단계마다 노이즈를 얼마나 걷어낼지 정하는 순서"),
@@ -550,15 +579,27 @@ app.registerExtension({
       const addOpt = (parent, value, text, title, disabled) => { const o = document.createElement("option"); o.value = value; o.textContent = text; if (title) o.title = title; o.disabled = !!disabled; parent.append(o); return o; };
       const modelSel = h("select", { ...INPUT, flex: "1" });
       const fillModels = () => {
-        const d = MODELS.data || {}, cur = curType() === "ckpt" ? "c:" + (val("ckpt") || "") : "a:" + (val("model") || "");
+        const d = MODELS.data || {}, tab = curTab(), cur = tab === "ckpt" ? "c:" + (val("ckpt") || "") : "a:" + (val("model") || "");
         modelSel.innerHTML = "";
-        const gA = document.createElement("optgroup"); gA.label = "Anima (models/diffusion_models)";
-        const gC = document.createElement("optgroup"); gC.label = "체크포인트 · Illustrious 등 (models/checkpoints)";
-        (d.diffusion || []).forEach((n) => addOpt(gA, "a:" + n, shortName(n), n));
-        if (!(d.diffusion || []).length) addOpt(gA, "", "(비어 있음)", "", true);
-        (d.ckpt || []).forEach((n) => { const f = d.ckpt_family?.[n]; addOpt(gC, "c:" + n, shortName(n) + (f?.label ? `  [${f.label}]` : ""), n); });
-        if (!(d.ckpt || []).length) addOpt(gC, "", "(비어 있음 — 받은 체크포인트를 이 폴더에 넣으세요)", "", true);
-        modelSel.append(gA, gC);
+        if (tab === "ckpt") {
+          const gC = document.createElement("optgroup"); gC.label = "체크포인트 · Illustrious 등 (models/checkpoints)";
+          (d.ckpt || []).forEach((n) => { const f = d.ckpt_family?.[n]; addOpt(gC, "c:" + n, shortName(n) + (f?.label ? `  [${f.label}]` : ""), n); });
+          if (!(d.ckpt || []).length) addOpt(gC, "", "(비어 있음 — 받은 체크포인트를 이 폴더에 넣으세요)", "", true);
+          modelSel.append(gC);
+        } else {
+          const k = d.anima_kind, all = d.diffusion || [];
+          const mine = k ? (k[tab] || []) : all, rest = all.filter((n) => !mine.includes(n));
+          const gA = document.createElement("optgroup");
+          gA.label = k ? (tab === "turbo" ? "터보 모델 (이름 · 정보로 자동 분류)" : "일반 모델 (이름 · 정보로 자동 분류)") : "Anima (models/diffusion_models)";
+          mine.forEach((n) => addOpt(gA, "a:" + n, shortName(n), n));
+          if (!mine.length) addOpt(gA, "", all.length ? "(이 탭으로 분류된 모델 없음 — 아래에서 고르세요)" : "(비어 있음)", "", true);
+          modelSel.append(gA);
+          if (rest.length) {
+            const gO = document.createElement("optgroup"); gO.label = "그 밖의 모델 (diffusion_models)";
+            rest.forEach((n) => addOpt(gO, "a:" + n, shortName(n), n));
+            modelSel.append(gO);
+          }
+        }
         if (![...modelSel.options].some((o) => o.value === cur)) addOpt(modelSel, cur, "⚠ " + shortName(cur.slice(2)) + " (없음)", cur.slice(2));
         modelSel.value = cur; modelSel.title = cur.slice(2);
       };
@@ -600,15 +641,82 @@ app.registerExtension({
         ckNote.textContent = ck ? "체크포인트 = 모델 · 인코더 · VAE가 한 파일에 들어 있습니다. LoRA도 이 계열(SDXL·IL)용만 쓸 수 있습니다."
           : "체크포인트(Illustrious 등)를 쓰려면 받은 파일을 models/checkpoints 폴더에 넣고 위 목록에서 고르세요.";
       });
+      // 터보로라 (일반 탭에서만): 체크 · 로라 · 강도(1~0.1)
+      const tChk = h("input", { margin: "0", cursor: "pointer", flexShrink: "0" }); tChk.type = "checkbox";
+      tChk.title = "켜면 일반 모델에 터보로라를 얹어 적은 스텝으로 생성합니다.\n스텝 · CFG가 터보용 값으로 바뀌고, 끄면 원래 값으로 돌아옵니다 (각각 기억)";
+      tChk.onchange = () => { setTurbo(tChk.checked); sync(); };
+      const tSel = h("select", { ...INPUT, flex: "1" });
+      tSel.title = "위쪽: 터보로라로 보이는 로라 (이름 · 메타데이터 · Civitai 정보로 짐작) · 아래쪽: 모든 로라";
+      const fillT = (force) => {
+        const d = TL.data || { turbo: [], all: [] }, v = val("turbo_lora") || "";
+        const key = (TL.data ? (d.all || []).length + ":" + (d.turbo || []).length : "-") + "|" + v;
+        if (!force && tSel._key === key) return;   // 바뀐 게 없으면 목록을 다시 만들지 않음
+        tSel._key = key;
+        tSel.innerHTML = "";
+        addOpt(tSel, "", "(터보로라 고르기)", "");
+        const g1 = document.createElement("optgroup"); g1.label = "터보로라로 보이는 것";
+        (d.turbo || []).forEach((n) => addOpt(g1, n, shortName(n), n));
+        if (TL.data && !(d.turbo || []).length) addOpt(g1, "", "(찾지 못함 — 아래 모든 로라에서 고르세요)", "", true);
+        const g2 = document.createElement("optgroup"); g2.label = "모든 로라";
+        (d.all || []).filter((n) => !(d.turbo || []).includes(n)).forEach((n) => addOpt(g2, n, shortName(n), n));
+        tSel.append(g1, g2);
+        if (v && ![...tSel.options].some((o) => o.value === v)) addOpt(tSel, v, (TL.data ? "⚠ " : "") + shortName(v) + (TL.data ? " (없음)" : ""), v);
+        tSel.value = v; tSel.title = v || tSel.title;
+      };
+      TL.fills.add(() => fillT());   // 목록이 바뀌었을 때만 다시 만듦 (펼친 목록이 닫히지 않게)
+      tSel.addEventListener("mousedown", () => { fillT(); loadTL(true); });
+      tSel.onchange = () => { setVal("turbo_lora", tSel.value); sync(); };
+      const tStr = numBox("turbo_str", 0.1, 0.1, 1, false, "50px");
+      tStr.title = "터보로라 강도 (1 ~ 0.1, 화살표로 0.1씩)";
+      const tRow = row(tChk, label("터보로라", tChk.title, "52px"), tSel, tStr);
+      syncers.push(() => {
+        const show = curTab() === "normal";
+        tRow.style.display = show ? "flex" : "none";
+        if (!show) return;
+        if (!TL.data) loadTL();
+        const on = turboOn();
+        tChk.checked = on;
+        tSel.style.opacity = on ? "1" : ".55"; tStr.style.opacity = on ? "1" : ".55";
+        if (document.activeElement !== tSel) fillT();
+      });
+      // 터보로라 켜기 / 끄기: 스텝 · CFG를 터보용 ↔ 원래 값으로 (각각 노드에 기억)
+      function setTurbo(on) {
+        if ((val("turbo_on") === true) === on) return;
+        const p = node.properties, now = { steps: val("steps"), cfg: val("cfg") };
+        if (on) { p.turbo_base = now; const t = p.turbo_sc || TURBO_SC; setVal("steps", t.steps); setVal("cfg", t.cfg); }
+        else { p.turbo_sc = now; const b = p.turbo_base; if (b) { setVal("steps", b.steps); setVal("cfg", b.cfg); } }
+        setVal("turbo_on", on);
+      }
       const mFold = fold("model", "모델 · 인코더 · VAE", [
         row(label("모델", "Anima 모델 또는 체크포인트. 고르면 스텝 · CFG · 샘플러 · 품질 태그 · 부정 프롬프트 · LoRA가 그 종류에 맞게 바뀝니다 (종류마다 따로 기억)", "46px"), modelSel),
         row(label("인코더", "텍스트 인코더 (Anima: Qwen3 0.6B)", "46px"), listPicker("text_encoder", "te")),
         row(label("VAE", "", "46px"), listPicker("vae", "vae")),
+        tRow,
         csRow, ckNote,
       ]);
-      syncers.push(() => { mFold._extra.textContent = shortName(curType() === "ckpt" ? val("ckpt") : val("model")); });
+      syncers.push(() => { mFold._extra.textContent = shortName(curType() === "ckpt" ? val("ckpt") : val("model")) + (turboOn() ? " + 터보로라" : ""); });
       s1.append(mFold);
       left.append(s1);
+
+      // 탭 바꾸기: 터보 ↔ 일반은 모델 · 스텝 · CFG · 샘플러만, 체크포인트로 오가면 아래 switchType도 같이
+      function switchTab(t) {
+        const old = curTab();
+        if (t === old) return;
+        const kv = (node.properties.kind_vals = node.properties.kind_vals || {});
+        if (old !== "ckpt") kv[old] = Object.fromEntries(KIND_F.map((n) => [n, val(n)]));
+        if (t === "ckpt") { switchType("ckpt"); return; }
+        if (old === "ckpt") switchType("anima");
+        const next = { ...KIND_PRESET[t], ...(kv[t] || {}) };
+        if (!kv[t]?.model) next.model = MODELS.data?.anima_kind?.[t]?.[0] || val("model"); // 처음 여는 탭: 그 탭의 첫 모델
+        KIND_F.forEach((n) => { if (next[n] !== undefined && next[n] !== null && next[n] !== "") setVal(n, next[n]); });
+        setVal("anima_kind", t);
+        if (old !== "ckpt") {
+          const what = t === "turbo" ? "터보" : "일반";
+          status.style.color = C.gold;
+          status.textContent = `${what} 탭 — 모델 · 스텝 · CFG · 샘플러를 ${what} 탭 값으로 바꿨습니다 (이전 값은 기억해 둠)`;
+          status.title = status.textContent;
+        }
+      }
 
       // 모델 종류 바꾸기: 지금 값을 이 종류 몫으로 기억해 두고, 다른 종류의 기억(없으면 기본값)을 꺼냄
       function switchType(t) {
@@ -942,19 +1050,32 @@ app.registerExtension({
         const S = selSet(), rows = shown();
         if (IT.err || !IT.rows.length) {
           const m = h("div", { color: IT.err ? C.warn : C.dim, fontSize: "11px", padding: "6px 4px", lineHeight: "1.5" });
-          m.textContent = IT.err || (P.auto_file ? "읽을 항목이 없습니다. 칸 순서(설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3)와 태그 칸을 확인하세요." : "📂를 눌러 열리는 폴더에 엑셀 · CSV · 메모장 파일을 넣고 ↻를 누르세요.");
+          m.textContent = IT.err || (P.auto_file ? "읽을 항목이 없습니다. 칸 순서(설명 | 출력이름1 | 출력이름2 | 태그1 | - | 태그2 | - | 태그3)와 태그 칸을 확인하세요." : "📂를 눌러 열리는 폴더에 엑셀 · CSV · 메모장 파일을 넣고 ↻를 누르세요.");
           itemBox.append(m);
         }
         const cats = [];
         rows.forEach((r) => { let c = cats.find((x) => x.name === r.category); if (!c) cats.push((c = { name: r.category, rows: [] })); c.rows.push(r); });
         const box = (on, part) => { const b = h("input"); b.type = "checkbox"; b.checked = on; b.indeterminate = !!part; css(b, { margin: "0", cursor: "pointer", flexShrink: "0" }); return b; };
+        IT.fold = IT.fold || new Set();
+        const fkey = (c) => (P.auto_file || "") + "::" + c.name, searching = !!IT.q;
+        if (cats.length > 1) {
+          const fb = (t, on, tip) => { const b = h("span", { cursor: "pointer", fontSize: "10px", padding: "0 6px", border: `1px solid ${C.line}`, borderRadius: "4px", color: C.dim }, t); b.title = tip; b.onclick = () => { cats.forEach((c) => (on ? IT.fold.add(fkey(c)) : IT.fold.delete(fkey(c)))); renderList(); }; return b; };
+          const bar = h("div", { display: "flex", gap: "4px", padding: "0 0 3px" });
+          bar.append(fb("▸ 모두 접기", true, "모든 탭(묶음)의 항목을 접습니다"), fb("▾ 모두 펴기", false, "모든 탭(묶음)의 항목을 펼칩니다"));
+          itemBox.append(bar);
+        }
         cats.forEach((c) => {
           const n = c.rows.filter((r) => S.has(r.key)).length;
+          const folded = !searching && IT.fold.has(fkey(c));
           const hd = h("label", { display: "flex", alignItems: "center", gap: "5px", fontWeight: "700", fontSize: "11px", padding: "2px 0", cursor: "pointer", color: C.accent2 });
           const cb = box(n === c.rows.length, n > 0 && n < c.rows.length);
           cb.onchange = () => selItems(c.rows, cb.checked);
-          hd.append(cb, h("span", {}, c.name), h("span", { color: C.dim, fontWeight: "400" }, `${n}/${c.rows.length}`));
+          const arrow = h("span", { width: "14px", flexShrink: "0", textAlign: "center", color: C.dim, userSelect: "none" }, folded ? "▸" : "▾");
+          arrow.title = "눌러서 이 탭의 항목을 접기 / 펴기";
+          arrow.onclick = (e) => { e.preventDefault(); e.stopPropagation(); IT.fold.has(fkey(c)) ? IT.fold.delete(fkey(c)) : IT.fold.add(fkey(c)); renderList(); };
+          hd.append(arrow, cb, h("span", {}, c.name), h("span", { color: C.dim, fontWeight: "400" }, `${n}/${c.rows.length}`));
           itemBox.append(hd);
+          if (folded) return;
           c.rows.forEach((r) => {
             const ln = h("label", { display: "flex", alignItems: "center", gap: "5px", fontSize: "11px", padding: "1px 0 1px 14px", cursor: "pointer", minWidth: "0" });
             const b = box(S.has(r.key));
@@ -1147,7 +1268,7 @@ app.registerExtension({
         const close = btn("✕ 닫기", () => done(), { marginLeft: "auto", fontSize: "12px", padding: "2px 12px" });
         top.append(h("b", { fontSize: "14px", color: C.gold }, "목록 생성 결과"), info, h("span", { color: C.dim, marginLeft: "8px" }, "그림 크기"), szWrap, retryInfo, clearB, close);
         const hint = h("div", { color: C.dim, fontSize: "11px", padding: "5px 14px", borderBottom: `1px solid ${C.line}`, flexShrink: "0" },
-          "그림을 누르거나 [재생성]을 누르면 재생성 대기로 체크되고, ④ 목록에 그 항목만 체크됩니다. 창을 닫고 [▶ 목록 생성 시작]을 누르면 체크한 항목만 다시 만듭니다. [삭제]는 저장된 그림을 휴지통(output/_onenode_trash)으로 옮기고, 한 번 더 누르면 복원합니다.");
+          "그림을 누르거나 [재생성]을 누르면 재생성 대기로 체크되고, ④ 목록에 그 항목만 체크됩니다. 창을 닫고 [▶ 목록 생성 시작]을 누르면 체크한 항목만 다시 만듭니다. [삭제]는 (재생성도 자동으로 켜지며) 저장된 그림을 휴지통(output/_onenode_trash)으로 옮기고, 한 번 더 누르면 복원합니다.");
         const body = h("div", { flex: "1", overflowY: "auto", padding: "12px", display: "grid", gap: "12px", alignContent: "start", gridAutoRows: "max-content" });
         ["wheel", "keydown", "keyup", "pointerdown"].forEach((t) => box.addEventListener(t, (e) => e.stopPropagation(), { passive: t === "wheel" }));
         box.append(top, hint, body); ov.append(box);
@@ -1176,9 +1297,10 @@ app.registerExtension({
             const j = await r.json();
             if (j.error) throw new Error(j.error);
             f.filename = j.filename; f.subfolder = j.subfolder; f.del = !restore;
+            f.retry = !restore; lresSync(); // 삭제하면 자동으로 재생성 대기, 복원하면 풀림
             memSoon();
           } catch (e) { toast((restore ? "복원" : "삭제") + "하지 못했습니다: " + (e?.message || e), "warn", 4000); }
-          f._busy = false; refresh();
+          f._busy = false; refresh(); paintTop();
         }
         // 그림 카드 (수백 장이어도 그림은 화면에 보일 때만 읽음)
         const cards = [];
@@ -1309,15 +1431,16 @@ app.registerExtension({
 <li>시드를 <b>고정</b>으로 두면 모든 항목이 같은 시드로 만들어져 표정 · 포즈만 비교하기 좋습니다. <b>랜덤</b>이면 항목마다 다른 그림.</li>
 <li>파일 내용을 고쳤다면 <b>↻</b>를 눌러야 반영됩니다. 체크는 묶음 · 출력이름 · 설명이 같으면 유지됩니다.</li>
 <li><b>결과 창 (⚡ 방식)</b> — 다 만들면 <b>목록 생성 결과</b> 창이 열립니다 (나중에 <b>[결과]</b> 버튼으로 다시 열기). 그림을 누르거나 <b>[재생성]</b>을 누르면 <b>재생성 대기</b>가 되고 ④ 목록에 그 항목만 체크됩니다. 창을 닫고 <b>▶ 목록 생성 시작</b>을 누르면 체크한 항목만 다시 만듭니다. 재생성 체크를 모두 풀면 목록 체크는 처음 선택으로 돌아갑니다.<br>
- <b>[프롬프트]</b>는 그 그림을 만든 프롬프트 · LoRA · 시드, <b>[삭제]</b>는 저장된 그림을 <code>output/_onenode_trash</code>로 옮기고(흐리게 표시) 한 번 더 누르면 원래 자리로 복원합니다. 오류로 못 만든 항목은 자동으로 재생성 대기가 됩니다.</li>
+ <b>[프롬프트]</b>는 그 그림을 만든 프롬프트 · LoRA · 시드, <b>[삭제]</b>는 (재생성도 자동으로 켜지며) 저장된 그림을 <code>output/_onenode_trash</code>로 옮기고(흐리게 표시) 한 번 더 누르면 원래 자리로 복원합니다. 오류로 못 만든 항목은 자동으로 재생성 대기가 됩니다.</li>
 </ul>`,
           sheet: `
 <p>파일은 <code>ComfyUI/input/onenode</code> 폴더에 넣습니다. 읽는 형식: <b>엑셀(.xlsx) · CSV · TSV · 메모장(.txt)</b></p>
 <h4>엑셀 (추천)</h4>
-<p>왼쪽부터 6칸: <b>설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3</b> (리암젠 태그셋 체크리스트와 같은 파일)</p>
+<p>왼쪽부터 8칸: <b>설명 | 출력이름1 | 출력이름2 | 태그1 | - | 태그2 | - | 태그3</b> (리암젠 태그셋 체크리스트와 같은 파일)</p>
 <ul>
 <li><b>설명</b> — 목록에 보이는 이름. 알아보기용이라 파일 이름에는 안 들어갑니다.</li>
 <li><b>출력이름1 + 출력이름2</b> — 그대로 이어 붙여 저장 파일 이름 앞에 붙습니다. <code>SS</code> + <code>a01</code> → <code>SSa01_…png</code> (캐릭터 + 상황 식으로)</li>
+<li><b>-</b> (칸막이) — 태그1이 길어 옆 칸을 침범해 보이는 것을 막으려고 빈 칸에 <code>-</code>만 채워 둔 열입니다. 읽지 않고 건너뜁니다.</li>
 <li><b>태그1 · 2 · 3</b> — 채워진 칸만 순서대로 붙습니다. 태그1이 기본, 2 · 3은 같은 상황에서 감정 · 배경 등을 바꿔 끼우는 추가 태그.</li>
 <li>첫 줄 제목 줄은 생성되지 않습니다. 제목 줄이 없어도 위 순서로 읽습니다.</li>
 <li><b>시트 하나 = 묶음 하나</b> (시트 이름이 묶음 이름). 이름이 <code>#</code> · <code>_</code>로 시작하는 시트는 읽지 않습니다.</li>
@@ -1326,10 +1449,10 @@ app.registerExtension({
 <li>태그 칸에 <code>&lt;lora:이름:0.8&gt;</code>을 쓰면 그 항목에만 LoRA가 붙습니다.</li>
 </ul>
 <table style="border-collapse:collapse;font-size:12px;margin:4px 0 8px">
-<tr><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">설명</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">출력이름1</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">출력이름2</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그1</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그2</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그3</th></tr>
-<tr><td style="border:1px solid #555;padding:3px 8px">미소 · 달리기</td><td style="border:1px solid #555;padding:3px 8px">SS</td><td style="border:1px solid #555;padding:3px 8px">a01</td><td style="border:1px solid #555;padding:3px 8px">1girl, smile</td><td style="border:1px solid #555;padding:3px 8px">^-^</td><td style="border:1px solid #555;padding:3px 8px">running</td></tr>
-<tr><td style="border:1px solid #555;padding:3px 8px">미소 · 교실</td><td style="border:1px solid #555;padding:3px 8px">SS</td><td style="border:1px solid #555;padding:3px 8px">a02</td><td style="border:1px solid #555;padding:3px 8px">1girl, smile</td><td style="border:1px solid #555;padding:3px 8px">light smile</td><td style="border:1px solid #555;padding:3px 8px">classroom</td></tr>
-<tr><td style="border:1px solid #555;padding:3px 8px">#메모</td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px">이 줄은 무시</td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px"></td></tr>
+<tr><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">설명</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">출력이름1</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">출력이름2</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그1</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">-</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그2</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">-</th><th style="border:1px solid #555;padding:3px 8px;background:#2f6f6f">태그3</th></tr>
+<tr><td style="border:1px solid #555;padding:3px 8px">미소 · 달리기</td><td style="border:1px solid #555;padding:3px 8px">SS</td><td style="border:1px solid #555;padding:3px 8px">a01</td><td style="border:1px solid #555;padding:3px 8px">1girl, smile</td><td style="border:1px solid #555;padding:3px 8px">-</td><td style="border:1px solid #555;padding:3px 8px">^-^</td><td style="border:1px solid #555;padding:3px 8px">-</td><td style="border:1px solid #555;padding:3px 8px">running</td></tr>
+<tr><td style="border:1px solid #555;padding:3px 8px">미소 · 교실</td><td style="border:1px solid #555;padding:3px 8px">SS</td><td style="border:1px solid #555;padding:3px 8px">a02</td><td style="border:1px solid #555;padding:3px 8px">1girl, smile</td><td style="border:1px solid #555;padding:3px 8px">-</td><td style="border:1px solid #555;padding:3px 8px">light smile</td><td style="border:1px solid #555;padding:3px 8px">-</td><td style="border:1px solid #555;padding:3px 8px">classroom</td></tr>
+<tr><td style="border:1px solid #555;padding:3px 8px">#메모</td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px">이 줄은 무시</td><td style="border:1px solid #555;padding:3px 8px">-</td><td style="border:1px solid #555;padding:3px 8px"></td><td style="border:1px solid #555;padding:3px 8px">-</td><td style="border:1px solid #555;padding:3px 8px"></td></tr>
 </table>
 <h4>구글 스프레드시트</h4>
 <p>시트에서 <b>파일 → 다운로드 → Microsoft Excel(.xlsx)</b> (또는 CSV)로 받아 폴더에 넣으면 됩니다.
@@ -1343,7 +1466,7 @@ app.registerExtension({
 화남 | SS | a03 | 1girl, angry | frown
 blush, embarrassed</pre>
 <ul>
-<li>한 줄에 한 항목: <b>설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3</b> (뒤쪽 빈 칸은 생략 가능, | 없는 줄은 태그만 쓴 줄)</li>
+<li>한 줄에 한 항목: <b>설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3</b> (메모장은 칸막이 없이 6칸 · 뒤쪽 빈 칸은 생략 가능, | 없는 줄은 태그만 쓴 줄)</li>
 <li><b>[묶음]</b> 줄 아래가 그 묶음으로 묶입니다. 없으면 파일 이름이 묶음 이름입니다.</li>
 </ul>`,
         };
@@ -1941,6 +2064,15 @@ blush, embarrassed</pre>
         fixStr("loras", "[]", (v) => { try { return Array.isArray(JSON.parse(v)); } catch { return false; } });
         fixStr("save_folder", "onenode");
         fixStr("model_type", "anima", (v) => v === "anima" || v === "ckpt");
+        {
+          const fw = (n) => this.widgets?.find((x) => x.name === n);
+          const k = fw("anima_kind"), had = !!map && Object.prototype.hasOwnProperty.call(map, "anima_kind");
+          if (k && (!had || (k.value !== "turbo" && k.value !== "normal")))
+            k.value = TURBO_RX.test(String(fw("model")?.value || "").toLowerCase()) ? "turbo" : "normal";
+          const to = fw("turbo_on"); if (to && typeof to.value !== "boolean") to.value = false;
+          fixStr("turbo_lora", "");
+          const ts = fw("turbo_str"); if (ts) { const v = +ts.value; ts.value = Number.isFinite(v) ? Math.min(1, Math.max(0.1, Math.round(v * 10) / 10)) : 1; }
+        }
         fixStr("toggles", "[]", (v) => { try { return Array.isArray(JSON.parse(v)); } catch { return false; } });
         fixStr("model", ""); fixStr("ckpt", ""); fixStr("text_encoder", ""); fixStr("vae", "");
         fixStr("positive", ""); fixStr("negative", ""); fixStr("quality", ""); fixStr("extra", "");

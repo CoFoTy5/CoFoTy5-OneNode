@@ -1,8 +1,10 @@
 """연속 생성 목록 파일 읽기 — CoFoTy5 OneNode · OneNode-LoraTester · riam_zen 공용 (세 곳 모두 같은 파일)
 ComfyUI 없이도 테스트할 수 있게 표준 라이브러리만 사용합니다.
 
-열 구성 (왼쪽부터 6칸):
-    설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3
+열 구성 (엑셀 · CSV, 왼쪽부터 8칸):
+    설명 | 출력이름1 | 출력이름2 | 태그1 | - | 태그2 | - | 태그3
+- '-' 칸은 칸막이입니다. 태그1이 길어서 옆 칸을 침범해 보이는 것을 막으려고 빈 칸에 - 만 채워 둔 것이라 읽지 않습니다.
+  (제목 줄이 있으면 제목 이름으로 열을 찾으므로 칸막이가 없어도, 다른 자리에 있어도 됩니다.)
 - 설명     : 목록에 보이는 이름 (알아보기용, 파일 이름에는 안 씀)
 - 출력이름 : 저장 파일 이름. 출력이름1 + 출력이름2 를 그대로 이어 붙임 (SS + a01 → SSa01)
 - 태그1~3  : 채워진 칸만 순서대로 쉼표로 이어 붙임 (태그1 = 기본, 2·3 = 추가)
@@ -11,7 +13,8 @@ ComfyUI 없이도 테스트할 수 있게 표준 라이브러리만 사용합니
 - 엑셀은 시트 하나 = 묶음 하나(시트 이름), CSV · 메모장은 파일 이름이 묶음 이름.
 - 설명 칸이 #으로 시작하는 줄, 이름이 # 또는 _ 로 시작하는 시트는 읽지 않습니다 (메모용).
 - 태그 1~3이 모두 빈 줄은 건너뜁니다.
-- 메모장(.txt): 한 줄에 한 항목, 칸은 | 또는 탭으로 구분. [묶음이름] 줄로 묶기. |·탭이 없는 줄은 태그만 쓴 줄.
+- 메모장(.txt): 한 줄에 한 항목, 칸은 | 또는 탭으로 구분 (칸막이 없이 6칸: 설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3).
+  [묶음이름] 줄로 묶기. |·탭이 없는 줄은 태그만 쓴 줄.
 """
 import csv
 import io
@@ -19,9 +22,12 @@ import os
 import re
 
 EXTS = (".xlsx", ".csv", ".tsv", ".txt")
-FORMAT_VERSION = 2  # 설명 | 출력이름1 | 출력이름2 | 태그1 | 태그2 | 태그3
+FORMAT_VERSION = 3  # 설명 | 출력이름1 | 출력이름2 | 태그1 | - | 태그2 | - | 태그3
 
 FIELDS = ("desc", "name1", "name2", "tag1", "tag2", "tag3")
+# 제목 줄이 없을 때 읽는 자리: 엑셀 · CSV는 태그 사이에 칸막이(-) 열이 하나씩 있고, 메모장은 칸막이 없음
+COLS_SHEET = {"desc": 0, "name1": 1, "name2": 2, "tag1": 3, "tag2": 5, "tag3": 7}
+COLS_MEMO = {f: i for i, f in enumerate(FIELDS)}
 HEADER_NAMES = {
     "desc": ("설명", "명칭", "메모", "desc", "description"),
     "name1": ("출력이름1", "출력이름", "출력1", "파일이름1", "파일이름", "name1", "name", "output1"),
@@ -52,7 +58,8 @@ def _header_map(row):
 
 
 def _clean_tag(s):
-    return str(s or "").strip().strip(",").strip()
+    s = str(s or "").strip().strip(",").strip()
+    return "" if re.fullmatch(r"[-–—_\s]*", s) else s  # - 만 있는 칸(칸막이)은 빈 칸
 
 
 def join_tags(*parts):
@@ -76,7 +83,7 @@ def make_row(category, desc, name1, name2, tag1, tag2, tag3):
             "name1": name1, "name2": name2, "tags": tags, "tag1": t1, "tag2": t2, "tag3": t3}
 
 
-def _rows_from_table(table, category):
+def _rows_from_table(table, category, default_cols=None):
     """table: list of row lists → list of row dicts."""
     table = [[("" if c is None else str(c)).strip() for c in r] for r in table]
     table = [r for r in table if any(r)]
@@ -84,7 +91,7 @@ def _rows_from_table(table, category):
         return []
     cols = _header_map(table[0])
     body = table[1:] if cols else table
-    cols = cols or {f: i for i, f in enumerate(FIELDS)}
+    cols = cols or default_cols or COLS_SHEET
     out = []
     for r in body:
         if _header_map(r):
@@ -177,7 +184,7 @@ def _memo_rows(text, stem):
 
     def flush():
         if table:
-            out.extend(_rows_from_table(table, cat))
+            out.extend(_rows_from_table(table, cat, COLS_MEMO))
             table.clear()
 
     for line in text.splitlines():
